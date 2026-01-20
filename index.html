@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Work Hours Tracker</title>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<style>
+body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  padding: 16px;
+  background: #f4f6f8;
+}
+h1 { text-align: center; }
+button {
+  width: 100%;
+  padding: 14px;
+  margin: 6px 0;
+  font-size: 16px;
+}
+.card {
+  background: #fff;
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+input {
+  width: 100%;
+  padding: 10px;
+  margin: 4px 0;
+}
+.work { color: green; }
+.off { color: #888; }
+.good { color: green; font-weight: bold; }
+.warn { color: #c0392b; font-weight: bold; }
+#qrcode { display: flex; justify-content: center; margin-top: 10px; }
+.small { font-size: 13px; color: #555; text-align: center; }
+</style>
+</head>
+<body>
+
+<h1>Work Hours</h1>
+
+<div class="card">
+  <h3>Pay Rates</h3>
+  <input id="dayRate" type="number" placeholder="Day rate (04:00–22:00)" />
+  <input id="nightRate" type="number" placeholder="Night rate (22:00–04:00)" />
+</div>
+
+<div class="card">
+  <h3>5 On / 3 Off Schedule</h3>
+  <input id="rotationStart" type="date" />
+  <button onclick="saveRotation()">Save Schedule Start</button>
+  <div id="schedule"></div>
+</div>
+
+<div class="card">
+  <button onclick="clockIn()">Clock In</button>
+  <button onclick="clockOut()">Clock Out</button>
+  <p id="status"></p>
+  <p id="liveTimer"></p>
+</div>
+
+<div class="card">
+  <h3>Monthly Countdown</h3>
+  <p id="countdown"></p>
+</div>
+
+<div class="card">
+  <button onclick="exportCSV()">Export Month (CSV)</button>
+</div>
+
+<div class="card">
+  <h3>Share This App</h3>
+  <div id="qrcode"></div>
+  <p class="small" id="appUrl"></p>
+</div>
+
+<script>
+const CONTRACT_HOURS = 173.33;
+let shifts = JSON.parse(localStorage.getItem("shifts") || "[]");
+let timerInterval = null;
+
+/* ---------- QR CODE ---------- */
+const url = window.location.href;
+document.getElementById("appUrl").textContent = url;
+new QRCode(document.getElementById("qrcode"), {
+  text: url,
+  width: 160,
+  height: 160
+});
+
+/* ---------- SCHEDULE ---------- */
+function saveRotation() {
+  const date = document.getElementById("rotationStart").value;
+  if (!date) return;
+  localStorage.setItem("rotationStart", date);
+  renderSchedule();
+  calculateMonth();
+}
+
+function isWorkDay(date) {
+  const start = localStorage.getItem("rotationStart");
+  if (!start) return false;
+  const startDate = new Date(start);
+  const diff = Math.floor((date - startDate) / 86400000);
+  return diff >= 0 && diff % 8 < 5;
+}
+
+function renderSchedule() {
+  const today = new Date();
+  const days = new Date(today.getFullYear(), today.getMonth()+1, 0).getDate();
+  let html = "<h4>This Month</h4>";
+  for (let d = 1; d <= days; d++) {
+    const date = new Date(today.getFullYear(), today.getMonth(), d);
+    html += `<div class="${isWorkDay(date) ? 'work' : 'off'}">
+      ${date.toDateString()} — ${isWorkDay(date) ? 'Work' : 'Off'}
+    </div>`;
+  }
+  document.getElementById("schedule").innerHTML = html;
+}
+
+/* ---------- CLOCK ---------- */
+function clockIn() {
+  if (localStorage.getItem("activeShift")) return;
+  localStorage.setItem("activeShift", new Date().toISOString());
+  updateStatus();
+  startLiveTimer();
+}
+
+function clockOut() {
+  const start = localStorage.getItem("activeShift");
+  if (!start) return;
+  shifts.push({ start, end: new Date().toISOString() });
+  localStorage.removeItem("activeShift");
+  localStorage.setItem("shifts", JSON.stringify(shifts));
+  stopLiveTimer();
+  updateStatus();
+  calculateMonth();
+}
+
+function startLiveTimer() {
+  stopLiveTimer();
+  timerInterval = setInterval(() => {
+    const start = new Date(localStorage.getItem("activeShift"));
+    const diff = (Date.now() - start) / 3600000;
+    document.getElementById("liveTimer").textContent =
+      `Current shift: ${diff.toFixed(2)} hrs`;
+  }, 1000);
+}
+
+function stopLiveTimer() {
+  clearInterval(timerInterval);
+  document.getElementById("liveTimer").textContent = "";
+}
+
+function updateStatus() {
+  document.getElementById("status").textContent =
+    localStorage.getItem("activeShift") ? "Clocked in" : "Not clocked in";
+}
+
+/* ---------- CALCULATIONS ---------- */
+function calculateMonth() {
+  let worked = 0;
+  const now = new Date();
+  const startMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  const endMonth = new Date(now.getFullYear(), now.getMonth()+1, 0);
+
+  shifts.forEach(s => {
+    const a = new Date(s.start);
+    const b = new Date(s.end);
+    if (b < startMonth || a > endMonth) return;
+    worked += (b - a) / 3600000;
+  });
+
+  let remainingWorkDays = 0;
+  for (let d = now.getDate(); d <= endMonth.getDate(); d++) {
+    if (isWorkDay(new Date(now.getFullYear(), now.getMonth(), d)))
+      remainingWorkDays++;
+  }
+
+  const remaining = Math.max(0, CONTRACT_HOURS - worked);
+  const perDay = remainingWorkDays ? remaining / remainingWorkDays : 0;
+
+  document.getElementById("countdown").innerHTML = `
+    Worked: ${worked.toFixed(2)} hrs<br>
+    Remaining: ${remaining.toFixed(2)} hrs<br>
+    Remaining workdays: ${remainingWorkDays}<br>
+    Suggested hours today: ${perDay.toFixed(2)}
+  `;
+}
+
+/* ---------- EXPORT ---------- */
+function exportCSV() {
+  let csv = "Start,End,Hours
+";
+  shifts.forEach(s => {
+    const a = new Date(s.start);
+    const b = new Date(s.end);
+    csv += `${a.toISOString()},${b.toISOString()},${((b-a)/3600000).toFixed(2)}
+`;
+  });
+  const blob = new Blob([csv], { type: "text/csv" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "work_hours.csv";
+  link.click();
+}
+
+updateStatus();
+renderSchedule();
+calculateMonth();
+if (localStorage.getItem("activeShift")) startLiveTimer();
+</script>
+
+</body>
+</html>
